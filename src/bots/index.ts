@@ -1,0 +1,20 @@
+export { BaseBot } from "./base.ts";
+export {
+  BOT_REGISTRY,
+  LEGACY_BOT_REGISTRY,
+  AggressiveBrawlerBot,
+  BastionFactionBot,
+  CorsairsFactionBot,
+  FormationFocusBot,
+  HiveFactionBot,
+  IonHunterBot,
+  KitingSniperBot,
+  LookaheadTacticalBot,
+  PhantomsFactionBot,
+  RandomBot,
+  SniperFactionBot,
+  TurretDriftBot,
+  VanguardFactionBot,
+  createBot,
+  listBotsSummary,
+} from "./strategies.ts";

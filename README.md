@@ -1,11 +1,39 @@
-<div align="center">
+# Симулятор тактической настольной игры (Python + Веб-интерфейс)
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Модульный движок на Python (без сторонних библиотек, нужен только Python 3.9+) вместе со встроенным веб-интерфейсом.
 
-  <h1>Built with AI Studio</h2>
+## Запуск с красивым веб-интерфейсом на своём ПК
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+Распакуйте архив в любую папку и откройте терминал рядом с папкой `python_sim`:
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+**Ubuntu / Linux / macOS:**
+```bash
+./run_web.sh
+# или напрямую:
+python3 -m python_sim.web
+```
 
-</div>
+*(Если файл `run_web.sh` открывался через графический менеджер и не имеет прав на запуск, выполните `chmod +x run_web.sh`.)*
+
+**Windows:** запустите `run_web.bat` или `python -m python_sim.web`.
+
+Браузер откроется автоматически на `http://127.0.0.1:8080`. Все бои, гекс-карта, гекс-цветок и турниры будут работать прямо на вашем компьютере. После добавления нового бота перезапустите команду — он сразу появится в выпадающих списках интерфейса.
+
+## Запуск только в консоли
+
+```bash
+# Запустить автотесты правил
+python3 -m unittest discover -s python_sim/tests
+
+# Прогнать турнир на 200 партий
+python3 -m python_sim.cli --p1 lookahead --p2 aggressive --games 200
+
+# Сохранить подробный реплей одной партии в JSON
+python3 -m python_sim.cli --p1 ion_hunter --p2 kiter --replay
+```
+
+## Как добавить своего бота
+
+1. Скопируйте `python_sim/bots/custom_template.py` и реализуйте методы `choose_movement`, `choose_ew_level`, `choose_shot`.
+2. Зарегистрируйте класс в `BOT_REGISTRY` в файле `python_sim/bots/strategies.py`.
+3. Перезапустите `./run_web.sh` (или `python3 -m python_sim.web`) и протестируйте бота против остальных стратегий.
