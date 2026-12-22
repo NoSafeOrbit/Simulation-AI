@@ -1349,6 +1349,66 @@ export const FLEET_PRESETS: Record<string, FleetPreset> = {
   },
 };
 
+export const ESCORT_TARGET_TEMPLATE: ShipTemplate = {
+  id: "escort_convoy",
+  name: "Транспорт «Ковчег»",
+  ship_class: "Цель",
+  fleet_cost: 0,
+  status: "for_testing",
+  status_note: "Цель сопровождения: скорость 1, РЭБ и Двигатель, прикрывается эскортом.",
+  base_max_speed: 1,
+  afterburner_max_speed: 2,
+  thrust: 0,
+  maneuverability: 0,
+  afterburner_cost: 4,
+  extra_turn_cost: 99,
+  energy_pool: 0,
+  max_ew: 1,
+  ew_costs: [0],
+  armor: { "Н": 6, "ПБ": 5, "ЛБ": 5, "К": 4 },
+  max_hull: 12,
+  modules: [
+    { id: "ew", name: "РЭБ", max_hp: 4, sectors: ["Н", "НП", "КП", "КЛ", "НЛ"] },
+    { id: "engine", name: "Двигатель", max_hp: 4, sectors: ["КП", "К", "КЛ"] },
+  ],
+  weapons: [],
+  has_hangar: false,
+  squadron_count: 0,
+  faction_traits: [],
+  is_escort_target: true,
+};
+
+export function selectEscortDefenderFleet(shipIds: string[], maxCost = 9): string[] {
+  const valid = shipIds.filter((id) => Boolean(SHIP_TEMPLATES[id]));
+  if (valid.length <= 2) {
+    const cost = valid.reduce((acc, id) => acc + SHIP_TEMPLATES[id].fleet_cost, 0);
+    if (cost <= maxCost) return valid;
+  }
+  // Pick the highest-value pair (max 2 ships) within maxCost
+  let bestPair: string[] = [];
+  let bestScore = -1;
+  for (let i = 0; i < valid.length; i++) {
+    const a = SHIP_TEMPLATES[valid[i]];
+    if (a.fleet_cost <= maxCost && a.fleet_cost > bestScore) {
+      bestScore = a.fleet_cost;
+      bestPair = [valid[i]];
+    }
+    for (let j = i + 1; j < valid.length; j++) {
+      const b = SHIP_TEMPLATES[valid[j]];
+      const total = a.fleet_cost + b.fleet_cost;
+      if (total <= maxCost) {
+        // Slight tie-breaker for keeping first two or having weapon/ion diversity
+        const score = total * 10 + (a.weapons.some((w) => w.kind === "normal") || b.weapons.some((w) => w.kind === "normal") ? 2 : 0);
+        if (score > bestScore) {
+          bestScore = score;
+          bestPair = [valid[i], valid[j]];
+        }
+      }
+    }
+  }
+  return bestPair.length > 0 ? bestPair : valid.slice(0, 2);
+}
+
 export function listShipTemplatesSummary(): Array<Record<string, unknown>> {
   return Object.values(SHIP_TEMPLATES).map((t) => ({
     id: t.id,

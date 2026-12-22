@@ -46,6 +46,7 @@ export interface ShipTemplate {
   has_hangar: boolean;
   squadron_count: number;
   faction_traits?: readonly string[];
+  is_escort_target?: boolean;
 }
 
 export interface WeaponRuntime {
@@ -266,6 +267,7 @@ export interface ShipView {
   activated_this_round: boolean;
   thrust_spent_this_round: number;
   faction_traits: readonly string[];
+  is_escort_target?: boolean;
 }
 
 export interface SquadronView {
@@ -292,6 +294,8 @@ export class GameObservation {
   capture_zones: HexCoord[];
   capture_scores: [number, number];
   designated_targets: string[];
+  escort_target_id: string | null;
+  escort_destination: HexCoord | null;
 
   constructor(params: {
     round_num: number;
@@ -305,6 +309,8 @@ export class GameObservation {
     capture_zones?: HexCoord[];
     capture_scores?: [number, number];
     designated_targets?: string[];
+    escort_target_id?: string | null;
+    escort_destination?: HexCoord | null;
   }) {
     this.round_num = params.round_num;
     this.phase = params.phase;
@@ -317,6 +323,8 @@ export class GameObservation {
     this.capture_zones = params.capture_zones ?? [];
     this.capture_scores = params.capture_scores ?? [0, 0];
     this.designated_targets = params.designated_targets ?? [];
+    this.escort_target_id = params.escort_target_id ?? null;
+    this.escort_destination = params.escort_destination ?? null;
   }
 
   myShips(): ShipView[] {
@@ -347,6 +355,10 @@ export interface GameState {
   designated_by_team: [Set<string>, Set<string>];
   shot_targets_by_team: [Set<string>, Set<string>];
   suppressed_ships: Set<string>;
+  escort_target_id: string | null;
+  escort_destination: HexCoord | null;
+  escort_shield_used_this_round: boolean;
+  escort_stall_rounds: number;
   events: Array<Record<string, unknown>>;
   winner: number | null;
   finished: boolean;

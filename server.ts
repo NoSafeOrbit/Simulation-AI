@@ -33,6 +33,7 @@ function collectSourceFiles(): Array<{ path: string; content: string }> {
       } else if (
         entry.name.endsWith(".ts") ||
         entry.name.endsWith(".md") ||
+        entry.name.endsWith(".html") ||
         entry.name === "package.json"
       ) {
         const rel = path.relative(__dirname, fullPath).replace(/\\/g, "/");
@@ -71,6 +72,14 @@ async function buildArchiveBuffer(): Promise<Buffer> {
 
 const app = express();
 app.use(express.json({ limit: "1mb" }));
+
+app.get("/ship_card_blank.html", (_req, res) => {
+  res.sendFile(path.join(__dirname, "ship_card_blank.html"));
+});
+
+app.get("/ship_card_brig.html", (_req, res) => {
+  res.sendFile(path.join(__dirname, "ship_card_brig.html"));
+});
 
 app.get("/api/catalog", (_req, res) => {
   res.json(getCatalogPayload());

@@ -162,6 +162,18 @@ export const RULE_PROVENANCE_CATALOG: RuleProvenance[] = [
       "Корсары: +1 поворот на скорости ≥3 + усиленный бортовой залп.",
     options: ["enabled", "off"],
   },
+  {
+    key: "escort_mode",
+    section: "",
+    title: "Режим «Сопровождение цели» (3 на 3: 12 оч. + цель против 12 оч.)",
+    status: "for_testing",
+    note:
+      "Игрок 1 (защита, 3 корабля) ведёт цель со скоростью 1 от (-5,0) к старту противника (6,0). " +
+      "Игрок 2 (атака, 3 корабля) должен уничтожить цель. Охрана в ≤1 гексе даёт +1 РЭБ (зонтик), " +
+      "может 1 раз за раунд прикрыть цель («Живой щит») или потратить 4 энергии на рывок цели на 2 гекса. " +
+      "Модули цели: РЭБ и Двигатель. Досрочная победа защиты при выведении всех кораблей атаки.",
+    options: ["off", "escort"],
+  },
 ];
 
 export interface RulesConfigData {
@@ -196,6 +208,7 @@ export interface RulesConfigData {
   normal_damage_through_modules: boolean;
   sniper_faction_traits_mode: string;
   faction_traits_mode: string;
+  escort_mode: string;
 }
 
 export class RulesConfig implements RulesConfigData {
@@ -236,6 +249,7 @@ export class RulesConfig implements RulesConfigData {
   normal_damage_through_modules = true;
   sniper_faction_traits_mode = "enabled";
   faction_traits_mode = "enabled";
+  escort_mode = "off";
 
   constructor(partial?: Partial<RulesConfigData>) {
     if (partial) {
@@ -276,6 +290,7 @@ export class RulesConfig implements RulesConfigData {
       normal_damage_through_modules: this.normal_damage_through_modules,
       sniper_faction_traits_mode: this.sniper_faction_traits_mode,
       faction_traits_mode: this.faction_traits_mode,
+      escort_mode: this.escort_mode,
     };
   }
 

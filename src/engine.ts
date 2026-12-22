@@ -1,5 +1,9 @@
 import type { BaseBot } from "./bots/base.ts";
-import { FLEET_PRESETS, SHIP_TEMPLATES } from "./catalog.ts";
+import {
+  ESCORT_TARGET_TEMPLATE,
+  FLEET_PRESETS,
+  SHIP_TEMPLATES,
+} from "./catalog.ts";
 import {
   HEX_DIRS,
   SECTOR_TO_ARMOR_ZONE,
@@ -69,21 +73,26 @@ export class GameEngine {
   rules: RulesConfig;
   rng: SeededRandom;
   recordEvents: boolean;
+  escortTargetTemplate: ShipTemplate;
 
   constructor(options?: {
     rules?: RulesConfig | null;
     seed?: number | null;
     recordEvents?: boolean;
+    escortTargetTemplate?: ShipTemplate | null;
   }) {
     this.rules = options?.rules ?? new RulesConfig();
     this.rng = new SeededRandom(options?.seed);
     this.recordEvents = options?.recordEvents ?? true;
+    this.escortTargetTemplate =
+      options?.escortTargetTemplate ?? ESCORT_TARGET_TEMPLATE;
   }
 
   createGame(
     p1FleetIds?: string[] | null,
     p2FleetIds?: string[] | null,
   ): GameState {
+    const isEscort = this.rules.escort_mode === "escort";
     const f1 =
       p1FleetIds && p1FleetIds.length > 0
         ? p1FleetIds
@@ -97,11 +106,17 @@ export class GameEngine {
     const halfL = Math.floor(dist / 2);
     const halfR = dist - halfL;
 
-    const p1Positions: HexCoord[] = [
-      [-halfL, -1],
-      [-halfL, 0],
-      [-halfL, 1],
-    ];
+    const p1Positions: HexCoord[] = isEscort
+      ? [
+          [-halfL, -1],
+          [-halfL, 1],
+          [-halfL - 1, 0],
+        ]
+      : [
+          [-halfL, -1],
+          [-halfL, 0],
+          [-halfL, 1],
+        ];
     const p2Positions: HexCoord[] = [
       [halfR, -1],
       [halfR, 0],
@@ -139,6 +154,25 @@ export class GameEngine {
       }
     });
 
+    let escortTargetId: string | null = null;
+    let escortDestination: HexCoord | null = null;
+    if (isEscort) {
+      const targetPos: HexCoord = [-halfL, 0];
+      escortDestination = [halfR, 0];
+      const targetTpl = this.escortTargetTemplate;
+      escortTargetId = `p1_target_${targetTpl.id}`;
+      const targetShip = makeShip(
+        escortTargetId,
+        `Ф1 · ${targetTpl.name}`,
+        targetTpl,
+        0,
+        targetPos,
+        2,
+      );
+      targetShip.velocity = [1, 0];
+      ships.push(targetShip);
+    }
+
     f2.forEach((tid, idx) => {
       const tpl = SHIP_TEMPLATES[tid];
       if (!tpl) {
@@ -168,7 +202,7 @@ export class GameEngine {
     });
 
     let captureZones: HexCoord[] = [];
-    if (this.rules.capture_zones_mode === "capture_zones") {
+    if (!isEscort && this.rules.capture_zones_mode === "capture_zones") {
       const stepScale = Math.max(
         1,
         Math.min(2, Math.floor((this.rules.map_radius - 2) / 4)),
@@ -186,6 +220,11 @@ export class GameEngine {
         ...ships.map((s) => hexKey(s.pos)),
         ...captureZones.map(hexKey),
       ]);
+      if (isEscort) {
+        excluded.add(hexKey([-halfL + 1, 0]));
+        excluded.add(hexKey([-halfL + 2, 0]));
+        if (escortDestination) excluded.add(hexKey(escortDestination));
+      }
       const spawnRadius = Math.max(1, this.rules.map_radius - 1);
       const candidates = generateHexDisk([0, 0], spawnRadius).filter(
         (h) => !excluded.has(hexKey(h)),
@@ -234,6 +273,10 @@ export class GameEngine {
       designated_by_team: [new Set<string>(), new Set<string>()],
       shot_targets_by_team: [new Set<string>(), new Set<string>()],
       suppressed_ships: new Set<string>(),
+      escort_target_id: escortTargetId,
+      escort_destination: escortDestination,
+      escort_shield_used_this_round: false,
+      escort_stall_rounds: 0,
       events: [],
       winner: null,
       finished: false,
@@ -320,7 +363,21 @@ export class GameEngine {
       capture_zones: [...state.capture_zones],
       capture_scores: [state.capture_scores[0], state.capture_scores[1]],
       designated_targets: Array.from(state.designated_by_team[playerId] ?? []),
+      escort_target_id: state.escort_target_id,
+      escort_destination: state.escort_destination,
     });
+  }
+
+  private computeEscortTargetEw(state: GameState, target: Ship): number {
+    const baseEw = this.maxAllowedEw(target);
+    const umbrellaBonus = state.ships.filter(
+      (s) =>
+        s.owner_id === target.owner_id &&
+        !s.template.is_escort_target &&
+        s.isOperational &&
+        hexDistance(s.pos, target.pos) <= 1,
+    ).length;
+    return baseEw + umbrellaBonus;
   }
 
   effectiveThrustAndManeuver(ship: Ship): [number, number] {
@@ -750,11 +807,15 @@ export class GameEngine {
             ? 1
             : 0;
 
+        const effectiveTargetEw = target.template.is_escort_target
+          ? this.computeEscortTargetEw(state, target)
+          : target.ew_level;
+
         const rawDiff = Math.max(
           1,
           spec.spread +
             weaponSpreadPenalty +
-            target.ew_level +
+            effectiveTargetEw +
             spdMod +
             sensorPenalty +
             swarmPenalty +
@@ -1050,16 +1111,36 @@ export class GameEngine {
     if (shot.target_kind === "ship") {
       const target = state.ships.find((s) => s.id === shot.target_id)!;
       if (spec.kind === "normal") {
+        let actualTarget = target;
+        if (
+          this.rules.escort_mode === "escort" &&
+          target.template.is_escort_target &&
+          !state.escort_shield_used_this_round &&
+          this.escortLivingShieldHook
+        ) {
+          const shieldShip = this.escortLivingShieldHook(
+            state,
+            target,
+            dmg,
+            shot.chosen_target_sector,
+          );
+          if (shieldShip) {
+            state.escort_shield_used_this_round = true;
+            actualTarget = shieldShip;
+            detail.shielded_by = shieldShip.name;
+            detail.shielded_from_id = target.id;
+          }
+        }
         attacker.stats.normal_damage_dealt += dmg;
         const [zone, absorbed, modDmg, modList, hullDmg] =
-          this.applyNormalDamageToShip(target, shot.chosen_target_sector, dmg);
+          this.applyNormalDamageToShip(actualTarget, shot.chosen_target_sector, dmg);
         detail.armor_zone = zone;
         detail.armor_absorbed = absorbed;
         detail.module_damage = modDmg;
         detail.damaged_modules = modList;
         detail.hull_damage = hullDmg;
-        detail.target_destroyed = target.destroyed;
-        detail.target_disabled = target.disabled;
+        detail.target_destroyed = actualTarget.destroyed;
+        detail.target_disabled = actualTarget.disabled;
       } else {
         attacker.stats.ion_damage_dealt += dmg;
         target.stats.ion_damage_taken += dmg;
@@ -1224,7 +1305,138 @@ export class GameEngine {
     return ev;
   }
 
+  private escortLivingShieldHook:
+    | ((
+        state: GameState,
+        target: Ship,
+        incomingDmg: number,
+        targetSector: string,
+      ) => Ship | null)
+    | null = null;
+
+  private moveEscortTarget(state: GameState, defenderBot: BaseBot): void {
+    const target = state.ships.find(
+      (s) => s.id === state.escort_target_id && !s.destroyed,
+    );
+    if (!target || !state.escort_destination) return;
+    target.moved_this_round = true;
+
+    const eng = target.getModule("engine");
+    if (eng && eng.isDisabled) {
+      state.escort_stall_rounds += 1;
+      this.log(state, {
+        type: "move",
+        ship_id: target.id,
+        ship_name: target.name,
+        owner_id: target.owner_id,
+        from_pos: [...target.pos],
+        to_pos: [...target.pos],
+        old_velocity: [...target.velocity],
+        new_velocity: [0, 0],
+        old_facing: target.facing,
+        new_facing: target.facing,
+        thrust_spent: 0,
+        afterburner: false,
+        energy_cost: 0,
+      });
+      // Reboot engine to half HP (min 2) after stalling for 1 round
+      eng.hp = Math.max(2, Math.floor(eng.spec.max_hp / 2));
+      return;
+    }
+
+    let steps = 1;
+    let boostCost = 0;
+    const canBoost = !eng || !eng.isDamaged;
+    if (canBoost) {
+      const eligible = state.ships.filter(
+        (s) =>
+          s.owner_id === 0 &&
+          !s.template.is_escort_target &&
+          s.isOperational &&
+          s.energy >= 4 &&
+          hexDistance(s.pos, target.pos) <= 1,
+      );
+      if (eligible.length > 0) {
+        const obs = this.buildObservation(state, 0, "escort_boost");
+        const chosen = defenderBot.chooseEscortBoost(
+          obs,
+          this.shipToView(target),
+          eligible.map((s) => this.shipToView(s)),
+        );
+        const booster = chosen ? eligible.find((e) => e.id === chosen.id) : null;
+        if (booster && booster.energy >= 4) {
+          booster.energy -= 4;
+          steps = 2;
+          boostCost = 4;
+        }
+      }
+    }
+
+    const oldPos: HexCoord = [...target.pos];
+    for (let i = 0; i < steps; i++) {
+      const nextPos = hexAdd(target.pos, [1, 0]);
+      if (!isInBounds(nextPos, this.rules.map_radius)) break;
+      if (state.asteroids.has(hexKey(nextPos))) {
+        break;
+      }
+      target.pos = nextPos;
+      if (hexEq(target.pos, state.escort_destination)) {
+        break;
+      }
+    }
+    const movedSteps = hexDistance(oldPos, target.pos);
+    target.velocity = [Math.max(1, movedSteps), 0];
+
+    this.log(state, {
+      type: "move",
+      ship_id: target.id,
+      ship_name: target.name,
+      owner_id: target.owner_id,
+      from_pos: oldPos,
+      to_pos: [...target.pos],
+      old_velocity: [1, 0],
+      new_velocity: [...target.velocity],
+      old_facing: target.facing,
+      new_facing: target.facing,
+      thrust_spent: 0,
+      afterburner: steps === 2,
+      energy_cost: boostCost,
+    });
+
+    if (hexEq(target.pos, state.escort_destination)) {
+      state.finished = true;
+      state.winner = 0;
+      state.finish_reason = "escort_reached_goal";
+    }
+  }
+
   private checkVictory(state: GameState): void {
+    if (this.rules.escort_mode === "escort") {
+      const target = state.ships.find((s) => s.id === state.escort_target_id);
+      if (!target || target.destroyed) {
+        state.finished = true;
+        state.winner = 1;
+        state.finish_reason = "escort_target_destroyed";
+        return;
+      }
+      if (state.escort_destination && hexEq(target.pos, state.escort_destination)) {
+        state.finished = true;
+        state.winner = 0;
+        state.finish_reason = "escort_reached_goal";
+        return;
+      }
+      const attackerOperational = state.ships.some(
+        (s) => s.owner_id === 1 && s.isOperational,
+      );
+      if (!attackerOperational) {
+        state.finished = true;
+        state.winner = 0;
+        state.finish_reason = "escort_attackers_eliminated";
+        return;
+      }
+      return;
+    }
+
     const p0Alive = state.ships.some((s) => s.owner_id === 0 && !s.destroyed);
     const p1Alive = state.ships.some((s) => s.owner_id === 1 && !s.destroyed);
 
@@ -1260,9 +1472,36 @@ export class GameEngine {
     const state = this.createGame(p1FleetIds, p2FleetIds);
     const bots = [bot0, bot1];
 
+    const isEscort = this.rules.escort_mode === "escort";
+    const effectiveMaxRounds = isEscort
+      ? Math.max(this.rules.max_rounds, 20)
+      : this.rules.max_rounds;
+
+    this.escortLivingShieldHook = isEscort
+      ? (st, tgt, incomingDmg, targetSector) => {
+          const eligible = st.ships.filter(
+            (s) =>
+              s.owner_id === 0 &&
+              !s.template.is_escort_target &&
+              s.isOperational &&
+              hexDistance(s.pos, tgt.pos) <= 1,
+          );
+          if (eligible.length === 0) return null;
+          const obs = this.buildObservation(st, 0, "escort_shield");
+          const chosen = bots[0].chooseEscortLivingShield(
+            obs,
+            this.shipToView(tgt),
+            incomingDmg,
+            targetSector,
+            eligible.map((s) => this.shipToView(s)),
+          );
+          return chosen ? eligible.find((s) => s.id === chosen.id) ?? null : null;
+        }
+      : null;
+
     this.log(state, { type: "match_start", message: "Начало симуляции боя" });
 
-    while (!state.finished && state.round_num < this.rules.max_rounds) {
+    while (!state.finished && state.round_num < effectiveMaxRounds) {
       state.round_num += 1;
       const starter =
         this.rules.initiative_mode === "alternate_each_round"
@@ -1293,6 +1532,7 @@ export class GameEngine {
       state.shot_targets_by_team[0].clear();
       state.shot_targets_by_team[1].clear();
       state.suppressed_ships.clear();
+      state.escort_shield_used_this_round = false;
 
       // 2. Replenish ship energy pools
       for (const s of state.ships) {
@@ -1307,7 +1547,7 @@ export class GameEngine {
         for (const w of s.weapons) {
           w.shots_fired_this_round = 0;
         }
-        if (s.disabled) {
+        if (s.disabled || s.template.is_escort_target) {
           s.energy = 0;
           s.energy_drain_next_round = 0;
         } else {
@@ -1340,10 +1580,18 @@ export class GameEngine {
       let turnP = starter;
       while (!state.finished) {
         const p0Rem = state.ships.filter(
-          (s) => s.owner_id === 0 && !s.destroyed && !s.moved_this_round,
+          (s) =>
+            s.owner_id === 0 &&
+            !s.destroyed &&
+            !s.moved_this_round &&
+            !s.template.is_escort_target,
         );
         const p1Rem = state.ships.filter(
-          (s) => s.owner_id === 1 && !s.destroyed && !s.moved_this_round,
+          (s) =>
+            s.owner_id === 1 &&
+            !s.destroyed &&
+            !s.moved_this_round &&
+            !s.template.is_escort_target,
         );
         if (p0Rem.length === 0 && p1Rem.length === 0) break;
         const curRem = turnP === 0 ? p0Rem : p1Rem;
@@ -1491,12 +1739,19 @@ export class GameEngine {
         turnP = 1 - turnP;
       }
 
+      if (!state.finished && isEscort) {
+        this.moveEscortTarget(state, bots[0]);
+      }
+
       if (state.finished) break;
 
       // --- PHASE 1.5: EW ALLOCATION & FIGHTERS ---
       for (const pIdx of [starter, 1 - starter]) {
         const pShips = state.ships.filter(
-          (s) => s.owner_id === pIdx && s.isOperational,
+          (s) =>
+            s.owner_id === pIdx &&
+            s.isOperational &&
+            !s.template.is_escort_target,
         );
         if (pShips.length === 0) continue;
         const obs = this.buildObservation(state, pIdx, "phase_1_5");
@@ -1532,14 +1787,41 @@ export class GameEngine {
         }
       }
 
+      if (isEscort) {
+        const escortTarget = state.ships.find(
+          (s) => s.id === state.escort_target_id && !s.destroyed,
+        );
+        if (escortTarget) {
+          escortTarget.ew_level = this.computeEscortTargetEw(state, escortTarget);
+          if (escortTarget.ew_level > 0) {
+            this.log(state, {
+              type: "ew",
+              ship_id: escortTarget.id,
+              ship_name: escortTarget.name,
+              owner_id: escortTarget.owner_id,
+              ew_level: escortTarget.ew_level,
+              energy_cost: 0,
+            });
+          }
+        }
+      }
+
       // --- PHASE 3: COMBAT ---
       turnP = starter;
       while (!state.finished) {
         const p0Rem = state.ships.filter(
-          (s) => s.owner_id === 0 && s.isOperational && !s.activated_this_round,
+          (s) =>
+            s.owner_id === 0 &&
+            s.isOperational &&
+            !s.activated_this_round &&
+            !s.template.is_escort_target,
         );
         const p1Rem = state.ships.filter(
-          (s) => s.owner_id === 1 && s.isOperational && !s.activated_this_round,
+          (s) =>
+            s.owner_id === 1 &&
+            s.isOperational &&
+            !s.activated_this_round &&
+            !s.template.is_escort_target,
         );
         if (p0Rem.length === 0 && p1Rem.length === 0) break;
         const curRem = turnP === 0 ? p0Rem : p1Rem;
@@ -1863,6 +2145,7 @@ export class GameEngine {
       activated_this_round: s.activated_this_round,
       thrust_spent_this_round: s.thrust_spent_this_round,
       faction_traits: s.template.faction_traits ?? [],
+      is_escort_target: s.template.is_escort_target,
     };
   }
 }

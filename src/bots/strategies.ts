@@ -128,6 +128,9 @@ function captureZoneBonus(
   finalPos: HexCoord,
   weight = 1.0,
 ): number {
+  if (obs.escort_target_id) {
+    return escortMovementBonus(obs, ship, finalPos, weight);
+  }
   if (!obs.capture_zones || obs.capture_zones.length === 0) {
     return 0.0;
   }
@@ -160,6 +163,85 @@ function captureZoneBonus(
     }
   }
   return bestScore * weight;
+}
+
+function getEscortTarget(obs: GameObservation): ShipView | null {
+  if (!obs.escort_target_id) return null;
+  return obs.ships.find((s) => s.id === obs.escort_target_id && !s.destroyed) ?? null;
+}
+
+function escortMovementBonus(
+  obs: GameObservation,
+  ship: ShipView,
+  finalPos: HexCoord,
+  weight = 1.0,
+): number {
+  const target = getEscortTarget(obs);
+  if (!target) return 0.0;
+  const predictedPos: HexCoord = hexAdd(target.pos, [1, 0]);
+  if (obs.player_id === 0) {
+    // Defender: keep at least one escort hugging the convoy (<= 1 hex) for EW umbrella, boost & living shield
+    const otherEscortsNear = obs
+      .myShips()
+      .some(
+        (a) =>
+          a.id !== ship.id &&
+          !a.is_escort_target &&
+          !a.disabled &&
+          hexDistance(a.pos, predictedPos) <= 1,
+      );
+    const dPred = hexDistance(finalPos, predictedPos);
+    const dCur = hexDistance(finalPos, target.pos);
+    const d = Math.min(dPred, dCur);
+    if (d <= 1) {
+      return (otherEscortsNear ? 16.0 : 30.0) * Math.max(0.9, weight);
+    }
+    return -Math.max(0, d - 1) * (otherEscortsNear ? 3.0 : 6.5);
+  }
+  // Attacker: intercept the convoy along its forward lane
+  const dPred = hexDistance(finalPos, predictedPos);
+  const bestR = bestWeaponRange(ship);
+  if (dPred <= bestR) {
+    return 18.0 - Math.max(0, dPred - Math.min(3, bestR)) * 2.5;
+  }
+  return 18.0 - (dPred - bestR) * 7.5;
+}
+
+function escortShotAdjust(
+  obs: GameObservation,
+  ship: ShipView,
+  shot: ShotOption,
+  baseScore: number,
+): number {
+  if (!obs.escort_target_id) return baseScore;
+  const target = getEscortTarget(obs);
+  if (!target) return baseScore;
+
+  if (obs.player_id === 0) {
+    // Defender: clear asteroids blocking the convoy's lane (q > target.q, r === target.r)
+    if (shot.target_kind === "asteroid" && shot.target_pos) {
+      const [aq, ar] = shot.target_pos;
+      if (ar === target.pos[1] && aq > target.pos[0] && aq <= target.pos[0] + 4) {
+        return 42.0 - (aq - target.pos[0]) * 3.0;
+      }
+    }
+    return baseScore;
+  }
+
+  // Attacker: prioritize destroying or slowing the convoy, especially near the finish
+  if (shot.target_kind === "ship" && shot.target_id === target.id) {
+    const distToGoal = obs.escort_destination
+      ? hexDistance(target.pos, obs.escort_destination)
+      : 6;
+    const urgency = distToGoal <= 3 ? 28.0 : distToGoal <= 6 ? 16.0 : 10.0;
+    const w = ship.weapons[shot.weapon_index][0];
+    if (w.kind === "ion") {
+      // Ion hits on engine/ew modules are extra valuable on the convoy
+      return Math.max(baseScore, 0) + urgency + 10.0;
+    }
+    return Math.max(baseScore, 0) + urgency;
+  }
+  return baseScore;
 }
 
 export class RandomBot extends BaseBot {
@@ -1108,6 +1190,10 @@ export class SniperFactionBot extends BaseBot {
   private static pickFocusTarget(obs: GameObservation): ShipView | null {
     const enemies = obs.enemyShips();
     if (enemies.length === 0) return null;
+    if (obs.escort_target_id && obs.player_id === 1) {
+      const convoy = enemies.find((e) => e.is_escort_target);
+      if (convoy) return convoy;
+    }
     const opEnemies = enemies.filter((e) => !e.disabled);
     const pool = opEnemies.length > 0 ? opEnemies : enemies;
     const designated = new Set(obs.designated_targets);
@@ -1339,8 +1425,10 @@ export class SniperFactionBot extends BaseBot {
       return focusBonus + desPaintBonus + alreadyDesBonus + ev + killBonus + penetrationBonus;
     };
 
-    const best = maxBy(validShots, score);
-    return score(best) <= 0 ? null : best;
+    const scoreWrapped = (shot: ShotOption): number =>
+      escortShotAdjust(obs, ship, shot, score(shot));
+    const best = maxBy(validShots, scoreWrapped);
+    return scoreWrapped(best) <= 0 ? null : best;
   }
 }
 
@@ -1354,6 +1442,10 @@ export class VanguardFactionBot extends BaseBot {
   private static pickFocus(obs: GameObservation): ShipView | null {
     const enemies = obs.enemyShips();
     if (enemies.length === 0) return null;
+    if (obs.escort_target_id && obs.player_id === 1) {
+      const convoy = enemies.find((e) => e.is_escort_target);
+      if (convoy) return convoy;
+    }
     const op = enemies.filter((e) => !e.disabled);
     const pool = op.length > 0 ? op : enemies;
     const own = obs.myShips().filter((s) => !s.disabled);
@@ -1505,8 +1597,10 @@ export class VanguardFactionBot extends BaseBot {
       return ev + killBonus + closeBonus + focusBonus + penBonus;
     };
 
-    const best = maxBy(validShots, score);
-    return score(best) <= 0 ? null : best;
+    const scoreWrapped = (shot: ShotOption): number =>
+      escortShotAdjust(obs, ship, shot, score(shot));
+    const best = maxBy(validShots, scoreWrapped);
+    return scoreWrapped(best) <= 0 ? null : best;
   }
 }
 
@@ -1520,6 +1614,10 @@ export class BastionFactionBot extends BaseBot {
   private static pickFocus(obs: GameObservation): ShipView | null {
     const enemies = obs.enemyShips();
     if (enemies.length === 0) return null;
+    if (obs.escort_target_id && obs.player_id === 1) {
+      const convoy = enemies.find((e) => e.is_escort_target);
+      if (convoy) return convoy;
+    }
     const op = enemies.filter((e) => !e.disabled);
     const pool = op.length > 0 ? op : enemies;
     const own = obs.myShips().filter((s) => !s.disabled);
@@ -1678,8 +1776,10 @@ export class BastionFactionBot extends BaseBot {
       return focusBonus + ev + killBonus + penBonus;
     };
 
-    const best = maxBy(validShots, score);
-    return score(best) <= 0 ? null : best;
+    const scoreWrapped = (shot: ShotOption): number =>
+      escortShotAdjust(obs, ship, shot, score(shot));
+    const best = maxBy(validShots, scoreWrapped);
+    return scoreWrapped(best) <= 0 ? null : best;
   }
 }
 
@@ -1693,6 +1793,10 @@ export class PhantomsFactionBot extends BaseBot {
   private static pickIonTarget(obs: GameObservation): ShipView | null {
     const enemies = obs.enemyShips();
     if (enemies.length === 0) return null;
+    if (obs.escort_target_id && obs.player_id === 1) {
+      const convoy = enemies.find((e) => e.is_escort_target);
+      if (convoy) return convoy;
+    }
     const op = enemies.filter((e) => !e.disabled);
     const pool = op.length > 0 ? op : enemies;
     return maxBy(pool, (e) => {
@@ -1853,8 +1957,10 @@ export class PhantomsFactionBot extends BaseBot {
       return focusBonus + ev + killBonus + disabledBonus + penBonus;
     };
 
-    const best = maxBy(validShots, score);
-    return score(best) <= 0 ? null : best;
+    const scoreWrapped = (shot: ShotOption): number =>
+      escortShotAdjust(obs, ship, shot, score(shot));
+    const best = maxBy(validShots, scoreWrapped);
+    return scoreWrapped(best) <= 0 ? null : best;
   }
 }
 
@@ -1996,8 +2102,10 @@ export class HiveFactionBot extends BaseBot {
       return ev + killBonus + (armorLeft === 0 ? 3.0 : 0.0);
     };
 
-    const best = maxBy(validShots, score);
-    return score(best) <= 0 ? null : best;
+    const scoreWrapped = (shot: ShotOption): number =>
+      escortShotAdjust(obs, ship, shot, score(shot));
+    const best = maxBy(validShots, scoreWrapped);
+    return scoreWrapped(best) <= 0 ? null : best;
   }
 }
 
@@ -2011,6 +2119,10 @@ export class CorsairsFactionBot extends BaseBot {
   private static pickTarget(obs: GameObservation): ShipView | null {
     const enemies = obs.enemyShips();
     if (enemies.length === 0) return null;
+    if (obs.escort_target_id && obs.player_id === 1) {
+      const convoy = enemies.find((e) => e.is_escort_target);
+      if (convoy) return convoy;
+    }
     const op = enemies.filter((e) => !e.disabled);
     const pool = op.length > 0 ? op : enemies;
     return minBy(pool, (e) => e.hull * 1.5 + Math.min(...Object.values(e.armor)));
@@ -2149,8 +2261,10 @@ export class CorsairsFactionBot extends BaseBot {
       return focusBonus + ev + killBonus + penBonus + (isSideShot ? 2.0 : 0.0);
     };
 
-    const best = maxBy(validShots, score);
-    return score(best) <= 0 ? null : best;
+    const scoreWrapped = (shot: ShotOption): number =>
+      escortShotAdjust(obs, ship, shot, score(shot));
+    const best = maxBy(validShots, scoreWrapped);
+    return scoreWrapped(best) <= 0 ? null : best;
   }
 }
 
